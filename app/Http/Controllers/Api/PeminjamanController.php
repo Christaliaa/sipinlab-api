@@ -22,15 +22,28 @@ class PeminjamanController extends Controller
         $status = $request->input('status');
 
         $peminjaman = Peminjaman::with('alat')
-            ->when($status === 'terlambat', fn ($q) => $q->where('status', 'dipinjam')
-                ->whereDate('tanggal_kembali_rencana', '<', today()))
-            ->when(in_array($status, ['dipinjam', 'dikembalikan'], true), fn ($q) => $q->where('status', $status))
+            ->when(
+                $status === 'terlambat',
+                fn ($q) => $q
+                    ->where('status', 'dipinjam')
+                    ->whereDate('tanggal_kembali_rencana', '<', today())
+            )
+            ->when(
+                in_array($status, ['dipinjam', 'dikembalikan'], true),
+                fn ($q) => $q->where('status', $status)
+            )
             ->when($request->filled('search'), function ($query) use ($request) {
-                $kata = '%'.$request->input('search').'%';
-                $query->where(fn ($q) => $q->where('kode', 'like', $kata)
-                    ->orWhere('nama_peminjam', 'like', $kata)
-                    ->orWhere('nim', 'like', $kata)
-                    ->orWhereHas('alat', fn ($a) => $a->where('nama', 'like', $kata)));
+                $kata = '%' . $request->input('search') . '%';
+
+                $query->where(function ($q) use ($kata) {
+                    $q->where('kode', 'like', $kata)
+                        ->orWhere('nama_peminjam', 'like', $kata)
+                        ->orWhere('nim', 'like', $kata)
+                        ->orWhereHas('alat', function ($a) use ($kata) {
+                            $a->where('nama', 'like', $kata)
+                                ->orWhere('kode', 'like', $kata);
+                        });
+                });
             })
             ->latest()
             ->paginate($perPage > 0 ? $perPage : 10)
@@ -39,7 +52,9 @@ class PeminjamanController extends Controller
         return PeminjamanResource::collection($peminjaman);
     }
 
-    /** POST /api/peminjaman */
+    /**
+     * POST /api/peminjaman
+     */
     public function store(Request $request): JsonResponse
     {
         $data = $request->validate([
@@ -48,7 +63,11 @@ class PeminjamanController extends Controller
             'nim' => ['required', 'string', 'max:20'],
             'jumlah' => ['required', 'integer', 'min:1'],
             'tanggal_pinjam' => ['required', 'date'],
-            'tanggal_kembali_rencana' => ['required', 'date', 'after_or_equal:tanggal_pinjam'],
+            'tanggal_kembali_rencana' => [
+                'required',
+                'date',
+                'after_or_equal:tanggal_pinjam',
+            ],
             'catatan' => ['nullable', 'string', 'max:500'],
         ]);
 
@@ -58,12 +77,17 @@ class PeminjamanController extends Controller
 
             if ($data['jumlah'] > $alat->jumlah_tersedia) {
                 throw ValidationException::withMessages([
-                    'jumlah' => ["Stok tidak cukup. Unit tersedia: {$alat->jumlah_tersedia}."],
+                    'jumlah' => [
+                        "Stok tidak cukup. Unit tersedia: {$alat->jumlah_tersedia}.",
+                    ],
                 ]);
             }
 
             $urutan = Peminjaman::whereDate('created_at', today())->count() + 1;
-            $data['kode'] = 'PJM-'.now()->format('Ymd').'-'.str_pad($urutan, 3, '0', STR_PAD_LEFT);
+
+            $data['kode'] = 'PJM-' . now()->format('Ymd') . '-'
+                . str_pad($urutan, 3, '0', STR_PAD_LEFT);
+
             $data['user_id'] = $request->user()->id;
             $data['status'] = 'dipinjam';
 
@@ -72,23 +96,36 @@ class PeminjamanController extends Controller
             return Peminjaman::create($data);
         });
 
-        return (new PeminjamanResource($peminjaman->load('alat', 'petugas')))
-            ->additional(['message' => 'Peminjaman berhasil dicatat.'])
+        return (new PeminjamanResource(
+            $peminjaman->load('alat', 'petugas')
+        ))
+            ->additional([
+                'message' => 'Peminjaman berhasil dicatat.',
+            ])
             ->response()
             ->setStatusCode(201);
     }
 
-    /** GET /api/peminjaman/{peminjaman} */
+    /**
+     * GET /api/peminjaman/{peminjaman}
+     */
     public function show(Peminjaman $peminjaman): PeminjamanResource
     {
-        return new PeminjamanResource($peminjaman->load('alat', 'petugas'));
+        return new PeminjamanResource(
+            $peminjaman->load('alat', 'petugas')
+        );
     }
 
-    /** PATCH /api/peminjaman/{peminjaman}/kembali */
-    public function kembali(Peminjaman $peminjaman): PeminjamanResource|JsonResponse
-    {
+    /**
+     * PATCH /api/peminjaman/{peminjaman}/kembali
+     */
+    public function kembali(
+        Peminjaman $peminjaman
+    ): PeminjamanResource|JsonResponse {
         if ($peminjaman->status === 'dikembalikan') {
-            return response()->json(['message' => 'Alat pada peminjaman ini sudah dikembalikan.'], 422);
+            return response()->json([
+                'message' => 'Alat pada peminjaman ini sudah dikembalikan.',
+            ], 422);
         }
 
         DB::transaction(function () use ($peminjaman) {
@@ -96,10 +133,18 @@ class PeminjamanController extends Controller
                 'status' => 'dikembalikan',
                 'tanggal_kembali' => today(),
             ]);
-            $peminjaman->alat()->increment('jumlah_tersedia', $peminjaman->jumlah);
+
+            $peminjaman->alat()->increment(
+                'jumlah_tersedia',
+                $peminjaman->jumlah
+            );
         });
 
-        return (new PeminjamanResource($peminjaman->fresh()->load('alat', 'petugas')))
-            ->additional(['message' => 'Pengembalian berhasil dicatat.']);
+        return (new PeminjamanResource(
+            $peminjaman->fresh()->load('alat', 'petugas')
+        ))
+            ->additional([
+                'message' => 'Pengembalian berhasil dicatat.',
+            ]);
     }
 }
